@@ -43,8 +43,12 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
-from homeassistant.helpers.typing import UNDEFINED
 from homeassistant.loader import IntegrationNotFound, async_get_integration
+
+try:  # HA 2026.12+: the sentinel is ``Undefined``; ``UNDEFINED`` goes in 2027.12
+    from homeassistant.helpers.typing import Undefined as UNDEFINED
+except ImportError:  # HA < 2026.12 (the minimum, 2026.1)
+    from homeassistant.helpers.typing import UNDEFINED
 
 from .const import CONF_HOME_ZONE, DEFAULT_HOME_ZONE, DOMAIN, STORAGE_KEY_PREFIX
 
