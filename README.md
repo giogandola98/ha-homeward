@@ -963,6 +963,8 @@ known zone (`zone_passby`) and stays in a known zone (`workplace_zone`).
 
 ## Release notes
 
+- [1.0.1](docs/release-1.0.1.md): the ETA right after leaving, a clear approach at an
+  unusual time reaches `returning`, GPS jitter, Home Assistant 2027.12
 - [1.0.0](docs/release-1.0.0.md): the new name and domain, `homeward`; the import of a
   Home Return Predictor setup
 - [0.10.0](docs/release-0.10.0.md): the announced return acts while learning and

@@ -3,7 +3,7 @@
 This document describes how Homeward (integration domain `homeward`; until 0.10 the
 integration was called Home Return Predictor, domain `home_return_predictor`)
 predicts returns home, what it stores, how it scores itself and how it is validated.
-It describes release 1.0.0. Where this document and the code disagree, the code is
+It describes release 1.0.1. Where this document and the code disagree, the code is
 right and this document is out of date.
 
 Contents
@@ -279,6 +279,23 @@ detection of a departure after a silence, and the straight-line feasibility boun
   the habit CDF inside the horizon is scaled to mass `π`. Then the distribution is
   truncated at the feasibility bound (the last known fix is used when the phone is
   quiet, minus its age). The published probability is `F(H)` by definition.
+- **Approach without a speed** (1.0.1). The first fix after a silence can only say
+  "approach" (no regression yet): the kinematic ETA then uses the middle of that
+  class's speed band (27.5 km/h for `approach`, 15–40 km/h) with a wider spread,
+  `max(5 min, 45 %)`. The reason carries `assumed_speed_kmh`.
+- **Kinematic floor** (1.0.1). The offset-logistic fusion adds the habit log-odds with
+  slope 1, as if habits and position were independent. A measured approach at road
+  speed (≥ 15 km/h) whose kinematic ETA is within the horizon observes directly what
+  a low habit can only guess, that the person is travelling home now: for it a
+  negative habit offset counts three quarters, `π ≥ σ(¾ · min(logit p_habit, 0) + b)`.
+  The weight keeps a drive-by at an hour the habits rule out (habit ≤ 0.05, LR up to
+  ~12) under the default threshold 0.6, and lets a merely low habit (~0.15) reach 0.68
+  with the default LR 8. `b` is the cell's calibrated intercept, so a cell that learns
+  drive-bys lowers the floor too. The reason carries `kinematic_floor` next to `probability_bayes`.
+- **GPS jitter** (1.0.1). A slow motion class (`approach_slow`, `away`: under 15 km/h)
+  counts only when the regression slope is at least two standard errors from zero
+  (accuracies as one standard deviation, inflated by the reduced chi-square of the
+  residuals); otherwise the person is `still`.
 - **No GPS at all** (router-based presence, or GPS use *off* for a person): the cells
   never fire, the model is habits only, the reason says `gps: none`, and the maturity
   reflects what habits alone achieve.

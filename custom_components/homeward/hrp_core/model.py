@@ -80,9 +80,12 @@ from .episodes import (
     to_utc,
 )
 from .evidence import (
+    ASSUMED_SPEED_SPREAD_FRACTION,
     P_MAX,
     P_MIN,
+    assumed_speed_kmh,
     compute_evidence,
+    kinematic_floor,
     min_travel_minutes,
     position_eta_minutes,
 )
@@ -104,7 +107,7 @@ from .scoring import (
     replay_scores,
     score_episode,
 )
-from .survival import apply_evidence
+from .survival import KINEMATIC_SPREAD_FRACTION, apply_evidence
 from .types import Episode
 
 _LOGGER = logging.getLogger(__name__)
@@ -727,6 +730,13 @@ class PersonModel:
             model_input.fixes, now, cfg.regression_window_minutes, cfg.max_fix_accuracy_m
         )
         pos_min = position_eta_minutes(ev.distance_m, ev.speed_kmh, self.horizon)
+        # An approach class without a measured speed (first fix after leaving, sparse
+        # reporting): the ETA from the distance at the class's typical speed, not the habit.
+        assumed_kmh = assumed_speed_kmh(ev.approach_class) if ev.speed_kmh is None else None
+        spread = KINEMATIC_SPREAD_FRACTION
+        if assumed_kmh is not None:
+            pos_min = position_eta_minutes(ev.distance_m, assumed_kmh, self.horizon)
+            spread = ASSUMED_SPEED_SPREAD_FRACTION
         # Physical bound, whatever the horizon: too far to be home before travel_min.
         # A stationary phone reports rarely, so fall back to the last known fix and its age.
         feas_distance, feas_age = ev.distance_m, 0.0
@@ -735,9 +745,14 @@ class PersonModel:
             feas_age = max(minutes_between(to_utc(model_input.last_fix.ts), now), 0.0)
         key = cell_of(ev.approach_class, feas_distance)
         lr = self._gps.likelihood_ratio(key)
-        pi = None
+        pi = pi_bayes = floor = None
         if key is not None:
-            pi = min(max(posterior(p_habit, self._gps.cells[key]), P_MIN), P_MAX)
+            pi_bayes = posterior(p_habit, self._gps.cells[key])
+            # a vehicle-speed approach due home within the horizon discounts a low habit
+            floor = kinematic_floor(
+                ev.speed_kmh, pos_min, self.horizon, p_habit, self._gps.intercept(key)
+            )
+            pi = min(max(max(pi_bayes, floor or 0.0), P_MIN), P_MAX)
         travel_min = min_travel_minutes(feas_distance)
         travel_at_fix = travel_min  # the bound when the fix was taken (on_trip)
         if travel_min is not None:
@@ -748,6 +763,7 @@ class PersonModel:
             pi=pi,
             eta_minutes=pos_min,
             min_minutes=travel_min,
+            eta_spread_fraction=spread,
         )
         probability = dist.cdf(self.horizon)
         minutes_away = minutes_between(left_at, now)
@@ -772,13 +788,17 @@ class PersonModel:
             # spec §4.6: "none" without any fix (habits only), else the cell's motion
             "gps": key.split("_", 1)[0] if key is not None else GPS_NONE,
             "approach_speed_kmh": round(ev.speed_kmh, 1) if ev.speed_kmh is not None else None,
+            "assumed_speed_kmh": assumed_kmh,
             "distance_km": round(ev.distance_m / 1000.0, 2) if ev.distance_m is not None else None,
             "lr": round(lr, 3),
             "eta_source": dist.source,
             "fusion": FUSION,
             "active_model": ACTIVE_MODEL,
             "leading_expert": EXPERTS[leading].name,
-            "probability_bayes": round(pi, 4) if pi is not None else None,
+            "probability_bayes": round(min(max(pi_bayes, P_MIN), P_MAX), 4)
+            if pi_bayes is not None
+            else None,
+            "kinematic_floor": round(floor, 4) if floor is not None else None,
             "feasible": travel_min is None or travel_min <= self.horizon,
             "min_travel_minutes": round(travel_min, 1) if travel_min is not None else None,
             "on_trip": on_trip,

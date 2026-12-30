@@ -314,3 +314,20 @@ async def test_issues_checked_at_start(hass: HomeAssistant, installed: bool) -> 
     assert await async_setup_component(hass, DOMAIN, {})
     await hass.async_block_till_done()
     assert bool(ir.async_get(hass).async_get_issue(DOMAIN, ISSUE_LEGACY_INSTALLED)) is installed
+
+
+def test_legacy_uses_the_device_registry_sentinel() -> None:
+    """1.0.1: ``Undefined`` where HA has it (2026.12+), ``UNDEFINED`` before; either
+    way the default sentinel of ``async_update_device``."""
+    import inspect
+
+    from homeassistant.helpers import device_registry as dr
+
+    from custom_components.homeward import legacy
+
+    default = (
+        inspect.signature(dr.DeviceRegistry.async_update_device)
+        .parameters["new_identifiers"]
+        .default
+    )
+    assert legacy.UNDEFINED is default

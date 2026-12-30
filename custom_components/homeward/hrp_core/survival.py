@@ -433,10 +433,10 @@ def _truncate(values: list[float], m0: float) -> list[float]:
     return [0.0 if x <= m0 else (v - f0) / (1.0 - f0) for x, v in zip(GRID, values, strict=True)]
 
 
-def _kinematic(eta: float, m0: float) -> list[float]:
-    """Normal CDF around the GPS ETA (spread ``max(5 min, 25 %)``), from ``m0`` on."""
+def _kinematic(eta: float, m0: float, fraction: float = KINEMATIC_SPREAD_FRACTION) -> list[float]:
+    """Normal CDF around the GPS ETA (spread ``max(5 min, fraction)``), from ``m0`` on."""
     eta = max(eta, m0, 1.0)
-    s = max(KINEMATIC_SPREAD_MIN_MINUTES, KINEMATIC_SPREAD_FRACTION * eta)
+    s = max(KINEMATIC_SPREAD_MIN_MINUTES, fraction * eta)
     base = _phi((m0 - eta) / s)
     return [0.0 if x <= m0 else (_phi((x - eta) / s) - base) / (1 - base) for x in GRID]
 
@@ -448,6 +448,7 @@ def apply_evidence(
     pi: float | None = None,
     eta_minutes: float | None = None,
     min_minutes: float | None = None,
+    eta_spread_fraction: float = KINEMATIC_SPREAD_FRACTION,
 ) -> ArrivalDistribution:
     """The served distribution: GPS evidence and the physical bound on the habits.
 
@@ -457,6 +458,8 @@ def apply_evidence(
     rescaled inside the horizon to ``pi`` (and beyond it to ``1 - pi``). ``pi`` None:
     no evidence, the habits are kept. Then the distribution is conditioned on an
     arrival after ``min_minutes`` (straight-line distance at the top speed).
+    ``eta_spread_fraction``: relative spread of the kinematic normal (wider when the
+    speed is assumed rather than measured).
     """
     h = horizon_minutes
     m0 = max(min_minutes or 0.0, 0.0)
@@ -466,7 +469,9 @@ def apply_evidence(
         pi = min(max(pi, 0.0), 1.0)
         if eta_minutes is not None:
             beyond = _truncate(values, h)
-            kin = _kinematic(eta_minutes, m0)  # the trip home cannot end before m0
+            kin = _kinematic(
+                eta_minutes, m0, eta_spread_fraction
+            )  # the trip home cannot end before m0
             values = [pi * k + (1 - pi) * b for k, b in zip(kin, beyond, strict=True)]
             kinematic = pi
         else:
