@@ -84,7 +84,10 @@ def test_trip_keeps_a_far_arrival_until_gps_evidence() -> None:
     assert near.source == "gps" and near.quantile(near.kinematic_mass / 2) < 30
     assert near.kinematic_mass > 0.03 and near.cdf(30) >= 0.03
     assert still.cdf(60) < 0.05
-    assert near.cdf(60) == pytest.approx(pred.reason["probability_bayes"], abs=0.05)
+    # the fused probability: the posterior, or the kinematic floor of a road-speed
+    # approach due home within the horizon (1.0.1)
+    pi = max(pred.reason["probability_bayes"], pred.reason["kinematic_floor"] or 0.0)
+    assert near.cdf(60) == pytest.approx(pi, abs=0.05)
 
 
 def test_stationary_far_away_cannot_arrive_soon() -> None:

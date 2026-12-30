@@ -46,6 +46,11 @@ EXTENDED_WINDOW_FACTOR = 2.0
 DEPARTURE_SILENCE_MINUTES = 20.0
 DEPARTURE_MIN_DISPLACEMENT_M = 500.0
 DEFAULT_ACCURACY_M = 30.0
+# A slow motion (|speed| < 15 km/h: walking pace, or a phone indoors whose fixes wander)
+# counts only when the regression slope is at least JITTER_T standard errors from zero;
+# otherwise the person is "still". Fast classes are never jitter at these accuracies.
+SLOW_CLASSES: frozenset[str] = frozenset({"approach_slow", "away"})
+JITTER_T = 2.0
 
 MIN_WEIGHT_ACCURACY_M = 10.0
 
@@ -127,8 +132,11 @@ def compute_evidence(
     recent = regression_fixes(valid, now, window_minutes)
     if len(recent) < MIN_FIXES or (minutes_between(recent[0].ts, recent[-1].ts) < MIN_SPAN_MINUTES):
         return _departure(valid, now, window_minutes, distance, len(recent))
-    speed = _weighted_speed(recent)
-    return Evidence(speed, classify_speed(speed), distance, len(recent))
+    speed, se = _weighted_speed_and_error(recent)
+    cls = classify_speed(speed)
+    if cls in SLOW_CLASSES and abs(speed) < JITTER_T * se:
+        cls = "still"  # a slow drift within the fixes' own noise: GPS jitter, not motion
+    return Evidence(speed, cls, distance, len(recent))
 
 
 def is_approach(key: str | None) -> bool:
@@ -143,6 +151,17 @@ def _weight(f: PositionFix) -> float:
 
 def _weighted_speed(fixes: Sequence[PositionFix]) -> float:
     """Approach speed (km/h, > 0 toward home): least squares weighted by 1 / accuracy^2."""
+    return _weighted_speed_and_error(fixes)[0]
+
+
+def _weighted_speed_and_error(fixes: Sequence[PositionFix]) -> tuple[float, float]:
+    """Approach speed and its standard error (km/h), weighted least squares.
+
+    The weights are ``1 / accuracy^2`` (accuracy read as one standard deviation), so the
+    slope's variance is ``1 / Sxx``; with more scatter than the accuracies claim (reduced
+    chi-square > 1, e.g. a phone indoors jumping between Wi-Fi fixes) it is inflated by
+    the reduced chi-square, never deflated below what the accuracies allow.
+    """
     xs = [minutes_between(fixes[0].ts, f.ts) for f in fixes]
     ys = [f.distance_m for f in fixes]
     ws = [_weight(f) for f in fixes]
@@ -151,9 +170,16 @@ def _weighted_speed(fixes: Sequence[PositionFix]) -> float:
     my = sum(w * y for w, y in zip(ws, ys, strict=True)) / sw
     sxx = sum(w * (x - mx) ** 2 for w, x in zip(ws, xs, strict=True))
     if sxx <= 0:
-        return 0.0
+        return 0.0, math.inf
     sxy = sum(w * (x - mx) * (y - my) for w, x, y in zip(ws, xs, ys, strict=True))
-    return -(sxy / sxx) * 60.0 / 1000.0
+    slope = sxy / sxx  # m/min, > 0 moving away
+    dof = len(fixes) - 2
+    chi2 = 1.0
+    if dof > 0:
+        ssr = sum(w * (y - my - slope * (x - mx)) ** 2 for w, x, y in zip(ws, xs, ys, strict=True))
+        chi2 = max(ssr / dof, 1.0)
+    se = math.sqrt(chi2 / sxx)
+    return -slope * 60.0 / 1000.0, se * 60.0 / 1000.0
 
 
 def _departure(
@@ -366,3 +392,66 @@ def position_eta_minutes(
     if minutes > POSITION_ETA_MAX_HORIZONS * horizon_minutes:
         return None
     return minutes
+
+
+# An approach class without a measured speed (the first fix after leaving, from a phone
+# that reports rarely: ``Evidence.departure``) is assumed to move at the middle of the
+# class's own speed band; the class, not a house-specific number, says how fast.
+_CLASS_LOWER_KMH: dict[str, float] = {
+    name: (CLASS_UPPER_KMH[i - 1] if i > 0 else -math.inf) for i, name in enumerate(CLASS_NAMES)
+}
+_CLASS_UPPER: dict[str, float] = dict(zip(CLASS_NAMES, CLASS_UPPER_KMH, strict=True))
+# A speed only known to lie in the class band: the ETA spread grows to cover the band
+# (``approach``: 15-40 km/h around 27.5 is +-45 %), instead of the measured-speed 25 %.
+ASSUMED_SPEED_SPREAD_FRACTION = 0.45
+
+
+def assumed_speed_kmh(approach_class: str | None) -> float | None:
+    """The middle of the class's speed band for a bounded approach class, else None."""
+    if approach_class not in APPROACH_CLASSES:
+        return None
+    lo, hi = _CLASS_LOWER_KMH[approach_class], _CLASS_UPPER[approach_class]
+    if not math.isfinite(hi):  # approach_fast: open-ended, its lower bound
+        return lo
+    return (lo + hi) / 2.0
+
+
+# A vehicle-speed approach (at least the lower bound of the ``approach`` class, 15 km/h)
+# whose kinematic ETA falls within the horizon observes directly part of what the habits
+# can only guess: whether the person is travelling home now. The offset-logistic model
+# adds the habit log-odds with slope 1, as if the two were independent; for such an
+# approach a habit against a return (negative offset) is discounted by
+# KINEMATIC_HABIT_WEIGHT (``kinematic_floor``). A positive offset is never changed.
+# The weight sits between two requirements: a drive-by at an hour the habits rule out
+# (habit <= 0.05) stays under the default threshold 0.6 with an approach LR up to ~12
+# (w > ~0.71), while a merely low habit (~0.15) no longer vetoes a clear approach: with
+# the default LR 8 it reaches 0.68 (w < ~0.76).
+KINEMATIC_FLOOR_MIN_KMH = CLASS_UPPER_KMH[3]
+KINEMATIC_HABIT_WEIGHT = 0.75
+
+
+def kinematic_floor(
+    speed_kmh: float | None,
+    eta_minutes: float | None,
+    horizon_minutes: float,
+    p_habit: float,
+    intercept: float | None,
+) -> float | None:
+    """``sigmoid(w * min(z, 0) + b)`` for a vehicle-speed approach expected home within
+    the horizon (``z`` the clamped habit log-odds, ``w`` KINEMATIC_HABIT_WEIGHT); None
+    otherwise. The fused probability is then at least this.
+
+    The cell's intercept ``b`` stays the calibrated one: a cell whose approaches often
+    end in a drive-by learns a lower ``b`` and with it a lower floor.
+    """
+    if (
+        speed_kmh is None
+        or eta_minutes is None
+        or intercept is None
+        or not math.isfinite(p_habit)
+        or speed_kmh < KINEMATIC_FLOOR_MIN_KMH
+        or eta_minutes > horizon_minutes
+    ):
+        return None
+    z = logit(clamp(p_habit, PRIOR_CLAMP, 1.0 - PRIOR_CLAMP))
+    return sigmoid(KINEMATIC_HABIT_WEIGHT * min(z, 0.0) + intercept)
