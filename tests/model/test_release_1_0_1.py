@@ -1,5 +1,7 @@
 """1.0.1 fixes: the ETA of an approach without speed, the kinematic floor, GPS jitter.
 
+The legacy.py sentinel fix needs Home Assistant: ``tests/integration/test_legacy_import.py``.
+
 All values are synthetic: a trained "office" person (back ~17:45 on weekdays).
 """
 
@@ -159,20 +161,3 @@ def test_a_clean_walk_home_is_still_an_approach() -> None:
     pred = _model().predict(_input(15 * 60 + 50, approach_fixes(now, 1_500.0, 5.0)))
     assert pred.evidence_key == "approach_near"
     assert pred.reason["kinematic_floor"] is None  # walking pace: no floor
-
-
-# ------------------------------------------------ C: the Undefined sentinel
-def test_legacy_uses_the_device_registry_sentinel() -> None:
-    pytest.importorskip("homeassistant")
-    import inspect
-
-    from homeassistant.helpers import device_registry as dr
-
-    from custom_components.homeward import legacy
-
-    default = (
-        inspect.signature(dr.DeviceRegistry.async_update_device)
-        .parameters["new_identifiers"]
-        .default
-    )
-    assert legacy.UNDEFINED is default
